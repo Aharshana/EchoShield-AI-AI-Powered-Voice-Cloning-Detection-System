@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  // -------------------- Application State --------------------
   const state = {
     config: null,
     supabase: null,
@@ -12,7 +11,7 @@
       fileName: null,
       mimeType: null,
       durationSeconds: null,
-      sourceType: null, // 'upload' | 'recording'
+      sourceType: null,
       objectUrl: null,
     },
     currentReport: null,
@@ -31,9 +30,8 @@
 
   const PROTECTED_ROUTES = new Set(['dashboard', 'scanner', 'results', 'history', 'profile']);
   const ALLOWED_EXTENSIONS = ['.wav', '.mp3', '.ogg', '.flac', '.webm', '.m4a'];
-  const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+  const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-  // -------------------- Utilities --------------------
   const $ = (id) => document.getElementById(id);
 
   function escapeHtml(value) {
@@ -47,6 +45,7 @@
 
   function showToast(message, type = 'info') {
     const container = $('toast-container');
+    if (!container) return;
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.textContent = message;
@@ -92,6 +91,12 @@
   }
 
   async function apiFetch(path, options = {}) {
+    if (window.location.protocol === 'file:') {
+      throw new Error(
+        'Opened via file://. Start the FastAPI server (uvicorn api.index:app --port 8000) or open the deployed Vercel URL.'
+      );
+    }
+
     const headers = new Headers(options.headers || {});
     const token = getAuthToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -113,15 +118,18 @@
     return data;
   }
 
-  // -------------------- Initialization & Auth --------------------
   async function initApp() {
     bindEvents();
+
+    const initialRoute = (window.location.hash || '#landing').replace('#', '');
+    navigateTo(initialRoute || 'landing');
 
     try {
       state.config = await apiFetch('/api/config');
     } catch (err) {
-      showConfigBanner(`Unable to reach FastAPI backend (/api/config): ${err.message}`);
-      navigateTo('landing');
+      showConfigBanner(
+        `Backend API unavailable (/api/config): ${err.message}. Navigation works, but login and AI scanning require FastAPI + Vercel/uvicorn.`
+      );
       return;
     }
 
@@ -129,13 +137,11 @@
       showConfigBanner(
         'Supabase environment variables (SUPABASE_URL, SUPABASE_ANON_KEY) are not configured on the server yet.'
       );
-      navigateTo('landing');
       return;
     }
 
     if (!window.supabase || typeof window.supabase.createClient !== 'function') {
       showConfigBanner('Failed to load Supabase JS client from CDN. Check internet connectivity.');
-      navigateTo('landing');
       return;
     }
 
@@ -155,13 +161,14 @@
       updateAuthUI();
     });
 
-    const initialRoute = (window.location.hash || '#landing').replace('#', '');
-    navigateTo(initialRoute || 'landing');
+    navigateTo((window.location.hash || '#landing').replace('#', '') || 'landing');
   }
 
   function showConfigBanner(text) {
-    $('config-banner-text').textContent = text;
-    $('config-banner').classList.remove('hidden');
+    const textEl = $('config-banner-text');
+    const bannerEl = $('config-banner');
+    if (textEl) textEl.textContent = text;
+    if (bannerEl) bannerEl.classList.remove('hidden');
   }
 
   function updateAuthUI() {
@@ -169,7 +176,7 @@
     document.querySelectorAll('.auth-only').forEach((el) => el.classList.toggle('hidden', !isAuthed));
     document.querySelectorAll('.public-only').forEach((el) => el.classList.toggle('hidden', isAuthed));
 
-    if (isAuthed) {
+    if (isAuthed && $('dash-user-name')) {
       const displayName =
         state.user.user_metadata?.full_name ||
         state.user.email?.split('@')[0] ||
@@ -178,7 +185,6 @@
     }
   }
 
-  // -------------------- Router --------------------
   function navigateTo(routeName) {
     let target = routeName || 'landing';
     const validRoutes = ['landing', 'login', 'register', 'dashboard', 'scanner', 'results', 'history', 'profile'];
@@ -194,38 +200,41 @@
     }
 
     document.querySelectorAll('.page').forEach((sec) => {
-      sec.classList.toggle('hidden', sec.id !== `page-${target}`);
-      sec.classList.toggle('active', sec.id === `page-${target}`);
+      const isTarget = sec.id === `page-${target}`;
+      sec.classList.toggle('hidden', !isTarget);
+      sec.classList.toggle('active', isTarget);
     });
 
     document.querySelectorAll('.nav-link').forEach((link) => {
       link.classList.toggle('active', link.dataset.route === target);
     });
 
-    // Close mobile nav
-    $('nav-links').classList.remove('open');
-    $('mobile-menu-btn').setAttribute('aria-expanded', 'false');
+    $('nav-links')?.classList.remove('open');
+    $('mobile-menu-btn')?.setAttribute('aria-expanded', 'false');
 
     if (window.location.hash !== `#${target}`) {
-      history.replaceState(null, '', `#${target}`);
+      try {
+        history.replaceState(null, '', `#${target}`);
+      } catch {
+        window.location.hash = `#${target}`;
+      }
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    // Trigger route data loaders
     if (target === 'dashboard') loadDashboard();
     if (target === 'history') loadHistory();
     if (target === 'profile') loadProfile();
     if (target === 'results') renderResultsPage();
   }
 
-  // -------------------- Auth Handlers --------------------
   async function handleLogin(e) {
     e.preventDefault();
     const errEl = $('login-error');
     errEl.classList.add('hidden');
 
     if (!state.supabase) {
-      errEl.textContent = 'Supabase is not configured on the server.';
+      errEl.textContent =
+        'Backend/Supabase is not connected yet. Run FastAPI (uvicorn api.index:app) or deploy with Supabase environment variables on Vercel.';
       errEl.classList.remove('hidden');
       return;
     }
@@ -268,7 +277,8 @@
     okEl.classList.add('hidden');
 
     if (!state.supabase) {
-      errEl.textContent = 'Supabase is not configured on the server.';
+      errEl.textContent =
+        'Backend/Supabase is not connected yet. Run FastAPI (uvicorn api.index:app) or deploy with Supabase environment variables on Vercel.';
       errEl.classList.remove('hidden');
       return;
     }
@@ -347,7 +357,6 @@
     navigateTo('landing');
   }
 
-  // -------------------- Dashboard --------------------
   async function loadDashboard() {
     try {
       const data = await apiFetch('/api/dashboard');
@@ -371,6 +380,7 @@
 
   function drawDonutChart(genuine, suspicious, inconclusive) {
     const canvas = $('dash-donut-chart');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const total = genuine + suspicious + inconclusive;
     const cx = canvas.width / 2;
@@ -425,6 +435,7 @@
 
   function drawTrendChart(trend) {
     const canvas = $('dash-trend-chart');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
@@ -450,7 +461,6 @@
     const chartW = w - padLeft - 14;
     const chartH = h - padTop - padBottom;
 
-    // Grid lines
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     [0, 50, 100].forEach((val) => {
@@ -493,6 +503,7 @@
     const tbody = $('dash-recent-tbody');
     const emptyEl = $('dash-recent-empty');
     const wrapEl = $('dash-recent-wrap');
+    if (!tbody || !emptyEl || !wrapEl) return;
 
     if (!scans.length) {
       emptyEl.classList.remove('hidden');
@@ -520,13 +531,12 @@
       .join('');
   }
 
-  // -------------------- Audio Scanner & Recorder --------------------
   function switchScannerTab(tabName) {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === tabName);
     });
-    $('panel-upload').classList.toggle('hidden', tabName !== 'upload');
-    $('panel-record').classList.toggle('hidden', tabName !== 'record');
+    $('panel-upload')?.classList.toggle('hidden', tabName !== 'upload');
+    $('panel-record')?.classList.toggle('hidden', tabName !== 'record');
   }
 
   function validateClientFile(file) {
@@ -546,7 +556,7 @@
 
   async function setSelectedAudio(blob, fileName, sourceType) {
     clearSelectedAudio();
-    $('scanner-error').classList.add('hidden');
+    $('scanner-error')?.classList.add('hidden');
 
     const objectUrl = URL.createObjectURL(blob);
     state.currentAudio = {
@@ -573,7 +583,6 @@
       $('preview-meta').textContent =
         `Duration: ${formatDuration(decoded.duration)} (${decoded.duration.toFixed(1)}s) • Size: ${formatBytes(blob.size)}`;
     } catch {
-      // Fallback to HTMLAudioElement metadata duration if decodeAudioData fails on unusual codec
       player.addEventListener(
         'loadedmetadata',
         () => {
@@ -601,12 +610,14 @@
       objectUrl: null,
     };
     const player = $('audio-player');
-    player.pause();
-    player.removeAttribute('src');
-    player.load();
-    $('scanner-file-input').value = '';
-    $('audio-preview-box').classList.add('hidden');
-    $('scanner-error').classList.add('hidden');
+    if (player) {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    }
+    if ($('scanner-file-input')) $('scanner-file-input').value = '';
+    $('audio-preview-box')?.classList.add('hidden');
+    $('scanner-error')?.classList.add('hidden');
   }
 
   async function decodeAndDrawWaveform(blob) {
@@ -624,6 +635,7 @@
 
   function drawStaticWaveform(audioBuffer) {
     const canvas = $('static-waveform');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const data = audioBuffer.getChannelData(0);
     const w = canvas.width;
@@ -678,13 +690,11 @@
           const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
           await setSelectedAudio(wavBlob, `mic-recording-${timestamp}.wav`, 'recording');
         } catch {
-          // Fallback to raw MediaRecorder blob if browser cannot decode
           const ext = (rawBlob.type || '').includes('ogg') ? 'ogg' : 'webm';
           await setSelectedAudio(rawBlob, `mic-recording.${ext}`, 'recording');
         }
       };
 
-      // Live Waveform Visualizer
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       const audioCtx = new AudioCtx();
       const source = audioCtx.createMediaStreamSource(stream);
@@ -712,7 +722,7 @@
       state.recorder.timerId = setInterval(() => {
         const elapsed = (Date.now() - state.recorder.startedAt) / 1000;
         $('rec-timer').textContent = formatDuration(elapsed);
-        if (elapsed >= 45) stopRecording(); // Prevent overly huge recordings
+        if (elapsed >= 45) stopRecording();
       }, 250);
 
       drawLiveWaveform();
@@ -725,6 +735,7 @@
     const { analyser } = state.recorder;
     if (!analyser) return;
     const canvas = $('live-waveform');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const bufferLen = analyser.frequencyBinCount;
     const dataArray = new Uint8Array(bufferLen);
@@ -777,13 +788,12 @@
     }
     state.recorder.analyser = null;
     state.recorder.stream = null;
-    $('rec-indicator').classList.remove('recording');
-    $('rec-status-text').textContent = 'Microphone Ready';
-    $('start-rec-btn').classList.remove('hidden');
-    $('stop-rec-btn').classList.add('hidden');
+    $('rec-indicator')?.classList.remove('recording');
+    if ($('rec-status-text')) $('rec-status-text').textContent = 'Microphone Ready';
+    $('start-rec-btn')?.classList.remove('hidden');
+    $('stop-rec-btn')?.classList.add('hidden');
   }
 
-  // Convert recorded audio into clean 16kHz mono 16-bit PCM WAV for anti-spoofing models
   async function convertBlobToWav16k(blob) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const decodeCtx = new AudioCtx();
@@ -798,8 +808,7 @@
       source.connect(offline.destination);
       source.start(0);
       const rendered = await offline.startRendering();
-      const samples = rendered.getChannelData(0);
-      return encodePcmWav(samples, targetRate);
+      return encodePcmWav(rendered.getChannelData(0), targetRate);
     } finally {
       await decodeCtx.close();
     }
@@ -817,8 +826,8 @@
     writeStr(8, 'WAVE');
     writeStr(12, 'fmt ');
     view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, 1, true); // Mono
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
     view.setUint32(24, sampleRate, true);
     view.setUint32(28, sampleRate * 2, true);
     view.setUint16(32, 2, true);
@@ -873,12 +882,11 @@
     }
   }
 
-  // -------------------- Results Page --------------------
   function renderResultsPage() {
     const report = state.currentReport;
     if (!report) {
-      $('results-empty').classList.remove('hidden');
-      $('results-content').classList.add('hidden');
+      $('results-empty')?.classList.remove('hidden');
+      $('results-content')?.classList.add('hidden');
       return;
     }
 
@@ -888,7 +896,6 @@
     const score = Math.max(0, Math.min(100, Number(report.risk_score ?? 0)));
     const status = (report.status || 'inconclusive').toLowerCase();
 
-    // Risk Ring Animation
     const circumference = 2 * Math.PI * 52;
     const offset = circumference - (score / 100) * circumference;
     const ring = $('risk-ring-fill');
@@ -975,9 +982,8 @@
     URL.revokeObjectURL(url);
   }
 
-  // -------------------- History Page --------------------
   async function loadHistory() {
-    $('history-loading').classList.remove('hidden');
+    $('history-loading')?.classList.remove('hidden');
     try {
       const data = await apiFetch('/api/history');
       state.historyItems = data.scans || [];
@@ -985,13 +991,13 @@
     } catch (err) {
       showToast(`Failed to load history: ${err.message}`, 'error');
     } finally {
-      $('history-loading').classList.add('hidden');
+      $('history-loading')?.classList.add('hidden');
     }
   }
 
   function renderHistoryTable() {
-    const query = ($('history-search').value || '').trim().toLowerCase();
-    const filter = $('history-filter').value;
+    const query = ($('history-search')?.value || '').trim().toLowerCase();
+    const filter = $('history-filter')?.value || 'all';
 
     const filtered = state.historyItems.filter((item) => {
       const matchesName = (item.file_name || '').toLowerCase().includes(query);
@@ -1002,6 +1008,7 @@
     const tbody = $('history-tbody');
     const emptyEl = $('history-empty');
     const wrapEl = $('history-table-wrap');
+    if (!tbody || !emptyEl || !wrapEl) return;
 
     if (!filtered.length) {
       emptyEl.classList.remove('hidden');
@@ -1055,7 +1062,6 @@
     }
   }
 
-  // -------------------- Profile Page --------------------
   async function loadProfile() {
     if (!state.user || !state.supabase) return;
     $('prof-email').value = state.user.email || '';
@@ -1120,9 +1126,7 @@
     }
   }
 
-  // -------------------- Event Binding --------------------
   function bindEvents() {
-    // Route navigation clicks
     document.addEventListener('click', (e) => {
       const scrollEl = e.target.closest('[data-scroll]');
       if (scrollEl) {
@@ -1159,43 +1163,37 @@
       navigateTo(route);
     });
 
-    // Mobile Menu
-    $('mobile-menu-btn').addEventListener('click', () => {
+    $('mobile-menu-btn')?.addEventListener('click', () => {
       const links = $('nav-links');
       const open = links.classList.toggle('open');
       $('mobile-menu-btn').setAttribute('aria-expanded', String(open));
     });
 
-    $('close-config-banner').addEventListener('click', () => {
-      $('config-banner').classList.add('hidden');
+    $('close-config-banner')?.addEventListener('click', () => {
+      $('config-banner')?.classList.add('hidden');
     });
 
-    // Hero CTA
-    $('hero-start-btn').addEventListener('click', () => {
+    $('hero-start-btn')?.addEventListener('click', () => {
       navigateTo(state.session ? 'scanner' : 'register');
     });
 
-    // Password toggles
     document.querySelectorAll('.toggle-pw').forEach((btn) => {
       btn.addEventListener('click', () => {
         const input = $(btn.dataset.target);
+        if (!input) return;
         const hidden = input.type === 'password';
         input.type = hidden ? 'text' : 'password';
         btn.textContent = hidden ? 'Hide' : 'Show';
       });
     });
 
-    // Forms & Logout
-    $('login-form').addEventListener('submit', handleLogin);
-    $('register-form').addEventListener('submit', handleRegister);
-    $('nav-logout-btn').addEventListener('click', handleLogout);
-    $('profile-logout-btn').addEventListener('click', handleLogout);
-    $('profile-form').addEventListener('submit', saveProfile);
+    $('login-form')?.addEventListener('submit', handleLogin);
+    $('register-form')?.addEventListener('submit', handleRegister);
+    $('nav-logout-btn')?.addEventListener('click', handleLogout);
+    $('profile-logout-btn')?.addEventListener('click', handleLogout);
+    $('profile-form')?.addEventListener('submit', saveProfile);
+    $('dash-refresh-btn')?.addEventListener('click', loadDashboard);
 
-    // Dashboard
-    $('dash-refresh-btn').addEventListener('click', loadDashboard);
-
-    // Quick Dashboard Dropzone -> opens Scanner
     setupDropzone('quick-dropzone', 'quick-file-input', async (file) => {
       try {
         validateClientFile(file);
@@ -1207,7 +1205,6 @@
       }
     });
 
-    // Scanner Tabs & Dropzone
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => switchScannerTab(btn.dataset.tab));
     });
@@ -1221,20 +1218,15 @@
       }
     });
 
-    // Recorder & Analysis Buttons
-    $('start-rec-btn').addEventListener('click', startRecording);
-    $('stop-rec-btn').addEventListener('click', stopRecording);
-    $('delete-audio-btn').addEventListener('click', clearSelectedAudio);
-    $('analyze-btn').addEventListener('click', analyzeCurrentAudio);
-
-    // Results Actions
-    $('download-json-btn').addEventListener('click', downloadJsonReport);
-    $('print-report-btn').addEventListener('click', () => window.print());
-
-    // History Filters
-    $('history-search').addEventListener('input', renderHistoryTable);
-    $('history-filter').addEventListener('change', renderHistoryTable);
-    $('history-refresh-btn').addEventListener('click', loadHistory);
+    $('start-rec-btn')?.addEventListener('click', startRecording);
+    $('stop-rec-btn')?.addEventListener('click', stopRecording);
+    $('delete-audio-btn')?.addEventListener('click', clearSelectedAudio);
+    $('analyze-btn')?.addEventListener('click', analyzeCurrentAudio);
+    $('download-json-btn')?.addEventListener('click', downloadJsonReport);
+    $('print-report-btn')?.addEventListener('click', () => window.print());
+    $('history-search')?.addEventListener('input', renderHistoryTable);
+    $('history-filter')?.addEventListener('change', renderHistoryTable);
+    $('history-refresh-btn')?.addEventListener('click', loadHistory);
   }
 
   function setupDropzone(zoneId, inputId, onFileSelected) {
